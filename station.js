@@ -42,8 +42,8 @@ const STX = {
     risks: { pacemaker: 'Pacemaker or other implanted electrical device', blood_thinner: 'Blood thinners (e.g., warfarin, apixaban)', bleeding: 'Bleeding disorder or bruise easily',
       diabetes: 'Diabetes', epilepsy: 'Epilepsy or seizures', immune: 'Weakened immune system', heart: 'Heart condition', bp: 'High or low blood pressure',
       fainting: 'Fainting or fear of needles', metal: 'Metal (nickel) allergy', cancer: 'Cancer – current or past', skin: 'Skin condition in treatment area' },
-    risk_more: 'Anything else your practitioner should know', preg: 'Pregnancy / breastfeeding',
-    prego: [['', '—'], ['Not applicable', 'Not applicable'], ['Not pregnant', 'Not pregnant'], ['Pregnant', 'Pregnant'], ['Possibly pregnant', 'Possibly pregnant'], ['Breastfeeding', 'Breastfeeding']],
+    risk_more: 'Anything else your practitioner should know', preg: 'Are you pregnant?',
+    prego: [['', '—'], ['Not applicable', 'Not applicable'], ['Not pregnant', 'Not pregnant'], ['Pregnant', 'Pregnant'], ['Possibly pregnant', 'Possibly pregnant']],
     ins: 'ICBC claim number (if a car accident) and extended health plan',
     submit: 'Submit', required: 'Please complete the required fields (marked *).',
   },
@@ -77,8 +77,8 @@ const STX = {
     risks: { pacemaker: '심장박동기 등 체내 전기 장치', blood_thinner: '혈액 희석제 복용 (와파린 등)', bleeding: '출혈 질환 또는 멍이 잘 듦',
       diabetes: '당뇨', epilepsy: '뇌전증 또는 경련', immune: '면역 저하', heart: '심장 질환', bp: '고혈압 또는 저혈압',
       fainting: '실신 경험 또는 바늘 공포', metal: '금속(니켈) 알레르기', cancer: '암 (현재 또는 과거)', skin: '치료 부위의 피부 질환' },
-    risk_more: '그 밖에 원장님이 알아야 할 사항', preg: '임신 / 수유',
-    prego: [['', '—'], ['Not applicable', '해당 없음'], ['Not pregnant', '임신 아님'], ['Pregnant', '임신 중'], ['Possibly pregnant', '임신 가능성 있음'], ['Breastfeeding', '수유 중']],
+    risk_more: '그 밖에 원장님이 알아야 할 사항', preg: '임신 여부',
+    prego: [['', '—'], ['Not applicable', '해당 없음'], ['Not pregnant', '임신 아님'], ['Pregnant', '임신 중'], ['Possibly pregnant', '임신 가능성 있음']],
     ins: 'ICBC 클레임 번호 (교통사고인 경우)와 가입한 건강보험',
     submit: '제출', required: '필수 항목(*)을 모두 입력해 주세요.',
   },
@@ -290,28 +290,24 @@ function stationIntake(t) {
     <div class="card"><div class="section-title" style="margin-top:0">${BI('About you', '기본 정보')}</div><div class="grid">
       ${inp('first_name', 'Legal first name (as on your BC Services Card)', '이름 (BC Services Card의 영문 이름)', { req: true })}
       ${inp('last_name', 'Legal last name', '성 (영문)', { req: true })}
-      ${inp('preferred_name', 'Preferred name (optional)', '불리고 싶은 이름 (선택)')}
       ${inp('dob', 'Date of birth', '생년월일', { type: 'date', req: true })}
-      ${sel('sex', 'Sex', '성별', [['', '—'], ['Female', 'Female', '여성'], ['Male', 'Male', '남성'], ['Intersex', 'Intersex', '간성'], ['Prefer not to say', 'Prefer not to say', '밝히지 않음']])}
-      ${inp('gender', 'Gender identity (optional)', '성 정체성 (선택)')}${inp('pronouns', 'Pronouns (optional)', '선호 대명사 (선택)')}</div></div>
+      ${sel('sex', 'Sex', '성별', [['', '—'], ['Female', 'Female', '여성'], ['Male', 'Male', '남성'], ['Intersex', 'Intersex', '간성'], ['Prefer not to say', 'Prefer not to say', '밝히지 않음']])}</div></div>
     <div class="card"><div class="section-title" style="margin-top:0">${BI('Contact', '연락처')}</div><div class="grid">
-      ${inp('phone', 'Mobile phone', '휴대전화', { type: 'tel', req: true })}${inp('email', 'Email', '이메일', { type: 'email' })}
+      ${inp('phone', 'Mobile phone', '휴대전화', { type: 'tel', req: true })}
       ${inp('address', 'Home address', '주소', { wide: true })}</div></div>
     <div class="card"><div class="section-title" style="margin-top:0">${BI('Emergency contact', '비상 연락처')}</div><div class="grid">
       ${inp('emergency_name', 'Name', '이름', { req: true })}${inp('emergency_relationship', 'Relationship to you', '관계')}
       ${inp('emergency_phone', 'Phone', '전화번호', { type: 'tel', req: true })}</div></div>
-    <div class="card"><div class="section-title" style="margin-top:0">${BI('Your doctors', '주치의')}</div><div class="grid">
-      ${inp('family_physician', 'Family doctor (name and clinic)', '주치의 (이름과 병원)')}${inp('referring_practitioner', 'Who referred you? (if anyone)', '소개해 준 의료인 (있는 경우)')}</div></div>
+    <div class="card"><div class="section-title" style="margin-top:0">${BI('Referral', '소개')}</div><div class="grid">
+      ${inp('referring_practitioner', 'Did a health care practitioner refer you? Their name (if any)', '소개해 준 의료인 이름 (있는 경우)', { wide: true })}</div></div>
     <div class="card"><div class="section-title" style="margin-top:0">${BI('Your health', '건강 정보')}</div><div class="grid">
       ${HEALTH_ITEMS.map(health).join('')}</div>
       <div class="hq-q" style="margin-top:1rem">${BI('Do any of these apply to you? (tap all that apply)', '해당하는 항목을 모두 눌러 주세요')}</div>
       <div class="opts wrap">${RISKS_BI.map(([k, en, ko]) => `<button type="button" class="opt ${st.risks.has(k) ? 'on' : ''}" data-risk="${k}" style="min-width:0;text-align:left">${BI(en, ko)}</button>`).join('')}</div>
       <div class="grid" style="margin-top:.75rem">
         ${inp('risk_factors', 'Anything else your practitioner should know', '그 밖에 원장님이 알아야 할 사항', { ta: true, wide: true })}
-        ${sel('pregnancy_status', 'Pregnancy / breastfeeding', '임신 / 수유', [['', '—'], ['Not applicable', 'Not applicable', '해당 없음'], ['Not pregnant', 'Not pregnant', '임신 아님'],
-          ['Pregnant', 'Pregnant', '임신 중'], ['Possibly pregnant', 'Possibly pregnant', '임신 가능성 있음'], ['Breastfeeding', 'Breastfeeding', '수유 중']])}</div></div>
-    <div class="card"><div class="section-title" style="margin-top:0">${BI('Insurance', '보험')}</div><div class="grid">
-      ${inp('insurance_notes', 'ICBC claim number (if a car accident) and extended health plan', 'ICBC 클레임 번호 (교통사고인 경우)와 가입한 건강보험', { ta: true, wide: true })}</div></div>
+        ${sel('pregnancy_status', 'Are you pregnant?', '임신 여부', [['', '—'], ['Not applicable', 'Not applicable', '해당 없음'], ['Not pregnant', 'Not pregnant', '임신 아님'],
+          ['Pregnant', 'Pregnant', '임신 중'], ['Possibly pregnant', 'Possibly pregnant', '임신 가능성 있음']])}</div></div>
     <div class="row end"><button class="primary" id="submit" style="min-width:220px">${BI('Submit', '제출')}</button></div>`, { nav: false });
 
   $$('[data-f]').forEach((el) => { const h = () => {

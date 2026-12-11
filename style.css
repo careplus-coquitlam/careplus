@@ -218,3 +218,6 @@ label.btn { cursor: pointer; }
   .tabs a { padding: .55rem .65rem; }
 }
 .row.wrap{flex-wrap:wrap}
+
+.fld .nonebox{margin:.15rem 0 .35rem;font-weight:500}
+.fld textarea[readonly],.fld input[readonly]{background:#f1f3f2;color:#555}

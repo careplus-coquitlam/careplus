@@ -18,11 +18,12 @@ button.big { width: 100%; font-size: 17px; }
 .row { display: flex; gap: 8px; justify-content: flex-end; }
 .bar { height: 6px; background: #e3e7e5; border-radius: 3px; overflow: hidden; margin: 8px 0 12px; }
 .bar i { display: block; height: 100%; background: var(--accent); transition: width .3s; }
-.pill { position: fixed; z-index: 20; right: 10px; bottom: max(10px, env(safe-area-inset-bottom)); min-height: 0; padding: 6px 12px; font-size: 13px; border-radius: 999px; border: 0; background: rgba(31,111,92,.92); color: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.15); max-width: calc(100% - 20px); }
+.pill { position: fixed; z-index: 20; right: 10px; bottom: calc(max(10px, env(safe-area-inset-bottom)) + 78px);   /* above the Save / Cancel bar */ min-height: 0; padding: 6px 12px; font-size: 13px; border-radius: 999px; border: 0; background: rgba(31,111,92,.92); color: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.15); max-width: calc(100% - 20px); }
 .pill.saving { background: rgba(93,103,99,.92); }
 .pill.pending, .pill.auth, .pill.offline { background: #8a5a00; }
 .pill.conflict { background: var(--bad); }
 .pill.saved { opacity: .75; }
+.pill.saved, .pill.saving { pointer-events: none; }   /* never in the way of a tap */
 label input:not([type=checkbox]), label textarea { display: block; width: 100%; margin-top: 4px; font-size: 16px; padding: 12px; border: 1px solid #c9cfcc; border-radius: 10px; font-family: inherit; }
 .rk { font: 600 19px/1.7 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .04em; background: #f1f4f2; border: 1px dashed var(--accent); border-radius: 10px; padding: 12px; margin: 0 0 12px; word-spacing: .3em; user-select: none; -webkit-user-select: none; }
 .rk span { white-space: nowrap; }

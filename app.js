@@ -68,8 +68,17 @@ const askPassword = (title = 'Enter your password', html = '') =>
   modal({ title, html, fields: [{ k: 'password', l: 'Password', t: 'password', req: true }], ok: 'Confirm' }).then((v) => v && v.password);
 
 /* ------------------------------------------------------------ form helpers */
+/* Health items: write the details, or tick "None" beside it, so "none" and "not asked" are never confused. */
+const HEALTH_NONE_RX = /^\s*(none|nka|nkda|no known (drug )?allergies|n\/?a|not applicable)\s*\.?\s*$/i;
 function fieldHtml(f, val) {
   const v = val ?? f.def ?? '';
+  if (f.none) {
+    const on = HEALTH_NONE_RX.test(String(v || ''));
+    const box = `<label class="chk nonebox"><input type="checkbox" data-none="${f.k}" data-val="${esc(f.none)}" ${on ? 'checked' : ''}><span>${esc(f.none)}</span></label>`;
+    const inner = f.t === 'textarea' ? `<textarea name="${f.k}" rows="${f.rows || 2}" ${on ? 'readonly' : ''}>${esc(v)}</textarea>`
+      : `<input type="text" name="${f.k}" value="${esc(v)}" ${on ? 'readonly' : ''}>`;
+    return `<div class="fld ${f.wide ? 'wide' : ''}"><span>${esc(f.l)}${f.req ? ' <b class="req">*</b>' : ''}</span>${box}${inner}</div>`;
+  }
   const lab = `<span>${esc(f.l)}${f.req ? ' <b class="req">*</b>' : ''}</span>`;
   const cls = `fld ${f.wide ? 'wide' : ''}`;
   const ph = f.ph ? ` placeholder="${esc(f.ph)}"` : '';
@@ -281,27 +290,22 @@ async function viewPatients() {
 const PATIENT_FORM = [
   { title: 'Identification (Record-Keeping 1.2.1)', fields: [
     { k: 'first_name', l: 'First name', req: true }, { k: 'last_name', l: 'Last name', req: true },
-    { k: 'preferred_name', l: 'Preferred name' }, { k: 'dob', l: 'Date of birth', t: 'date', req: true },
-    { k: 'sex', l: 'Sex', t: 'select', opts: ['', 'Female', 'Male', 'Intersex', 'Prefer not to say'] },
-    { k: 'gender', l: 'Gender identity' }, { k: 'pronouns', l: 'Pronouns' } ] },
+    { k: 'dob', l: 'Date of birth', t: 'date', req: true },
+    { k: 'sex', l: 'Sex', t: 'select', opts: ['', 'Female', 'Male', 'Intersex', 'Prefer not to say'] } ] },
   { title: 'Contact', fields: [
-    { k: 'phone', l: 'Phone', t: 'tel' }, { k: 'email', l: 'Email', t: 'email' }, { k: 'address', l: 'Address', wide: true },
+    { k: 'phone', l: 'Phone', t: 'tel' }, { k: 'address', l: 'Address', wide: true },
     { k: 'emergency_name', l: 'Emergency contact name' }, { k: 'emergency_relationship', l: 'Relationship' },
     { k: 'emergency_phone', l: 'Emergency contact phone', t: 'tel' } ] },
   { title: 'Referral (1.2.2)', fields: [
-    { k: 'referring_practitioner', l: 'Referring practitioner / licensee' }, { k: 'family_physician', l: 'Family physician' },
-    { k: 'referring_details', l: 'Referral details / referring diagnosis', t: 'textarea', wide: true, rows: 2 } ] },
+    { k: 'referring_practitioner', l: 'Referring practitioner / licensee (if referred)', wide: true } ] },
   { title: 'Health information as reported by the patient (1.2.4)', fields: [
-    { k: 'allergies', l: 'Allergies (write "NKA" if none)', t: 'textarea', rows: 2, wide: true },
-    { k: 'medications', l: 'Medications and supplements', t: 'textarea', rows: 2, wide: true },
-    { k: 'current_conditions', l: 'Current health conditions', t: 'textarea', rows: 2, wide: true },
-    { k: 'medical_history', l: 'Past medical history', t: 'textarea', rows: 3, wide: true },
-    { k: 'surgeries', l: 'Surgeries / injuries / hospitalizations', t: 'textarea', rows: 2, wide: true },
-    { k: 'risk_factors', l: 'Risk factors (pacemaker, anticoagulants, bleeding disorder, diabetes, epilepsy, immunosuppression, needle phobia/fainting, metal allergy…)', t: 'textarea', rows: 2, wide: true },
-    { k: 'pregnancy_status', l: 'Pregnancy / breastfeeding status (if applicable)' } ] },
-  { title: 'Administrative (not clinical)', fields: [
-    { k: 'insurance_notes', l: 'Insurance (e.g., ICBC claim #, extended health plan)', t: 'textarea', rows: 2, wide: true },
-    { k: 'admin_notes', l: 'Admin notes', t: 'textarea', rows: 2, wide: true } ] },
+    { k: 'allergies', l: 'Allergies (medicine, food, latex, metal, adhesive tape)', t: 'textarea', rows: 2, wide: true, none: 'None', req: true },
+    { k: 'medications', l: 'Medications and supplements', t: 'textarea', rows: 2, wide: true, none: 'None', req: true },
+    { k: 'current_conditions', l: 'Current health conditions', t: 'textarea', rows: 2, wide: true, none: 'None', req: true },
+    { k: 'medical_history', l: 'Past medical history', t: 'textarea', rows: 3, wide: true, none: 'None', req: true },
+    { k: 'surgeries', l: 'Surgeries / injuries / hospitalizations', t: 'textarea', rows: 2, wide: true, none: 'None', req: true },
+    { k: 'risk_factors', l: 'Risk factors (pacemaker, anticoagulants, bleeding disorder, diabetes, epilepsy, immunosuppression, needle phobia/fainting, metal allergy…)', t: 'textarea', rows: 2, wide: true, none: 'None', req: true },
+    { k: 'pregnancy_status', l: 'Pregnancy (pregnant / possibly pregnant / not pregnant)', wide: true, none: 'Not applicable' } ] },
 ];
 
 async function viewPatientForm(id) {
@@ -312,9 +316,13 @@ async function viewPatientForm(id) {
       <div class="grid">${s.fields.map((f) => fieldHtml(f, p[f.k])).join('')}</div></div>`).join('')}
       <div class="sticky-actions row end"><a class="btn ghost" href="${id ? `#/patient/${id}/profile` : '#/patients'}">Cancel</a>
       <button class="primary">Save</button></div></form>`, { active: 'patients' });
+  $$('[data-none]').forEach((cb) => { cb.onchange = () => {
+    const t = $(`[name="${cb.dataset.none}"]`); t.value = cb.checked ? cb.dataset.val : ''; t.readOnly = cb.checked; if (!cb.checked) t.focus(); }; });
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
     const v = readForm(e.target);
+    const blank = PATIENT_FORM.flatMap((s) => s.fields).filter((f) => f.none && f.req && !String(v[f.k] || '').trim());
+    if (blank.length) return fail(new Error(`Write the details or tick "None": ${blank.map((f) => f.l.split(' (')[0]).join(', ')}`));
     try {
       if (id) { await api('PUT', `/api/patients/${id}`, v); toast('Saved'); location.hash = `#/patient/${id}/profile`; }
       else { const r = await api('POST', '/api/patients', v); location.hash = `#/patient/${r.id}`; }
@@ -326,7 +334,7 @@ function patientHeader(p, consents) {
   const signed = (consents || []).filter((c) => c.status === 'signed');
   return `<div class="card"><div class="phead">
       <span class="name">${esc(pname(p))}</span>
-      <span class="muted">DOB ${esc(p.dob)} · ${age(p.dob)} y${p.sex ? ' · ' + esc(p.sex) : ''}${p.pronouns ? ' · ' + esc(p.pronouns) : ''}</span>
+      <span class="muted">DOB ${esc(p.dob)} · ${age(p.dob)} y${p.sex ? ' · ' + esc(p.sex) : ''}</span>
       ${p.archived ? '<span class="chip">Archived</span>' : ''}
       ${consents ? (signed.length ? '<span class="chip ok">Consent signed</span>' : '<span class="chip bad">No signed consent</span>') : ''}</div>
     <div class="small" style="margin-top:.35rem"><span class="allergy">Allergies:</span> ${esc(p.allergies || 'not recorded')}
@@ -381,7 +389,7 @@ async function tabProfile(el, d) {
   const openUpd = (d.open_tasks || []).find((t) => t.kind === 'intake_update');
   const pending = (d.intakes || []).filter((i) => !i.reviewed_at);
   el.innerHTML = `<div class="row" style="margin-bottom:1rem"><a class="btn primary" href="#/patient/${p.id}/edit">Edit profile</a>
-      ${openUpd ? waitingChip(openUpd) : '<button id="sendupd">Send to iPad – patient reviews/updates</button>'}
+      ${window.CP_PHONE ? '' : openUpd ? waitingChip(openUpd) : '<button id="sendupd">Send to iPad – patient reviews/updates</button>'}
       <button id="rev" class="ghost">Health info reviewed today – no changes</button><span class="spacer"></span>
       <button class="ghost" id="arch">${p.archived ? 'Un-archive' : 'Archive patient'}</button></div>
     ${pending.map((i) => { const ko = Object.entries(i.data.fields || {}).filter(([, v]) => /[\u3131-\u318E\uAC00-\uD7A3]/.test(v)).map(([k]) => k);
@@ -468,25 +476,17 @@ async function tabAccess(el, d) {
 
 /* ------------------------------------------------------------ visit notes */
 const NOTE_SECTIONS = [
-  { title: 'Subjective', fields: [
+  { title: 'Assessment', fields: [
     { k: 'chief_complaint', l: 'Chief complaint / reason for visit', t: 'textarea', rows: 2, req: 'both', wide: true },
     { k: 'hpi', l: 'History of present complaint (onset, duration, mechanism, aggravating / relieving factors, prior care)', t: 'textarea', rows: 4, only: 'initial', wide: true },
     { k: 'interval_history', l: 'Changes since last visit (response to last treatment, new symptoms or events)', t: 'textarea', rows: 3, only: 'followup', req: 'followup', wide: true },
     { k: 'tcm_inquiry', l: 'TCM inquiry (sleep, appetite, digestion, stool/urine, thermal, sweating, thirst, emotions, menstruation)', t: 'textarea', rows: 3, wide: true },
-    { k: 'body_map', l: 'Body chart – symptom locations', t: 'bodymap', wide: true },
-    { k: 'pain_location', l: 'Symptom description (pain, tenderness, radiation, numbness – location and pattern)', t: 'textarea', rows: 2, wide: true },
-    { k: 'pain_pre', l: 'Severity before treatment (0–10)', t: 'scale' },
-    { k: 'health_reviewed', l: 'Medical history, medications, allergies and risk factors reviewed with the patient today (profile updated if anything changed)', t: 'check', wide: true } ] },
-  { title: 'Objective', fields: [
-    { k: 'tongue', l: 'Tongue' }, { k: 'pulse', l: 'Pulse' }, { k: 'bp', l: 'Blood pressure', ph: '120/80' }, { k: 'hr', l: 'Heart rate' },
-    { k: 'palpation', l: 'Palpation / tenderness', t: 'textarea', rows: 2, wide: true },
-    { k: 'rom', l: 'Range of motion / orthopedic or other tests', t: 'textarea', rows: 2, wide: true },
-    { k: 'other_findings', l: 'Other findings / observation', t: 'textarea', rows: 2, wide: true } ] },
-  { title: 'Assessment', fields: [
+    { k: 'tongue', l: 'Tongue' }, { k: 'pulse', l: 'Pulse' },
+    { k: 'palpation', l: 'Palpation / examination / tests', t: 'textarea', rows: 2, wide: true },
+    { k: 'health_reviewed', l: 'Medical history, medications, allergies and risk factors reviewed with the patient today (profile updated if anything changed) – Record-Keeping 1.2.4', t: 'check', wide: true } ] },
+  { title: 'Diagnosis', fields: [
     { k: 'working_dx', l: 'Working diagnosis', t: 'textarea', rows: 2, req: 'both', wide: true },
-    { k: 'tcm_pattern', l: 'TCM pattern differentiation', t: 'textarea', rows: 2, wide: true },
-    { k: 'progress', l: 'Progress toward treatment goals', t: 'textarea', rows: 2, only: 'followup', wide: true },
-    { k: 'red_flags', l: 'Red flags / contraindications considered; referral made (if any)', t: 'textarea', rows: 2, wide: true } ] },
+    { k: 'tcm_pattern', l: 'TCM pattern differentiation', t: 'textarea', rows: 2, wide: true } ] },
   { title: 'Treatment plan', fields: [
     { k: 'treatment_plan', l: 'Treatment plan (goals, frequency, expected number of visits, re-assessment point)', t: 'textarea', rows: 3, only: 'initial', req: 'initial', wide: true },
     { k: 'plan_changes', l: 'Changes to the treatment plan (leave blank if none)', t: 'textarea', rows: 2, only: 'followup', wide: true },
@@ -494,18 +494,11 @@ const NOTE_SECTIONS = [
     { k: 'consent_note', l: 'Consent discussion today (questions, concerns, how addressed, express consent for draping / sensitive areas)', t: 'textarea', rows: 2, wide: true } ] },
   { title: 'Treatment provided', fields: [
     { k: 'points', l: 'Acupuncture points', t: 'points', wide: true },
-    { k: 'position', l: 'Patient position', t: 'select', opts: ['', 'Supine', 'Prone', 'Side-lying', 'Seated', 'Combination'] },
-    { k: 'needle_spec', l: 'Needles (gauge × length, brand)', ph: '0.25 × 40 mm' },
     { k: 'needles_in', l: 'Needles inserted', t: 'number' }, { k: 'needles_out', l: 'Needles removed', t: 'number' },
     { k: 'retention_min', l: 'Retention (minutes)', t: 'number' },
-    { k: 'e_stim', l: 'Electro-acupuncture (points, frequency, intensity, duration)', t: 'textarea', rows: 2, wide: true },
-    { k: 'cupping', l: 'Cupping (type, area, duration)' }, { k: 'moxa', l: 'Moxibustion / heat (type, area)' },
-    { k: 'gua_sha', l: 'Gua sha (area)' }, { k: 'tuina', l: 'Tui Na / manual therapy (area, technique)' },
-    { k: 'herbal', l: 'Herbal prescription (formula, dose, duration)', t: 'textarea', rows: 2, wide: true },
-    { k: 'other_tx', l: 'Other treatment / education given', t: 'textarea', rows: 2, wide: true } ] },
+    { k: 'other_tx', l: 'Other treatment (electro-acupuncture, cupping, moxibustion, gua sha, Tui Na, herbal prescription, education…)', t: 'textarea', rows: 3, wide: true } ] },
   { title: 'Response to treatment', fields: [
     { k: 'response', l: 'Response to treatment', t: 'textarea', rows: 2, req: 'both', wide: true },
-    { k: 'pain_post', l: 'Severity after treatment (0–10)', t: 'scale' },
     { k: 'adverse', l: 'Adverse events (fainting, bleeding, bruising, burns…) and action taken', t: 'textarea', rows: 2, wide: true } ] },
   { title: 'Follow-up', fields: [
     { k: 'recommendations', l: 'Follow-up recommendations / home care', t: 'textarea', rows: 2, req: 'both', wide: true },
@@ -552,7 +545,7 @@ function missingFields(type, data) {
   fieldsFor(type).forEach((s) => s.fields.forEach((f) => {
     if (f.req && (f.req === 'both' || f.req === type) && !String(data[f.k] || '').trim()) miss.push(f.l);
   }));
-  const tx = ['points', 'e_stim', 'cupping', 'moxa', 'gua_sha', 'tuina', 'herbal', 'other_tx'];
+  const tx = ['points', 'other_tx'];
   if (!tx.some((k) => (Array.isArray(data[k]) ? data[k].length : String(data[k] || '').trim()))) miss.push('Treatment provided (at least one entry)');
   return miss;
 }
@@ -679,7 +672,7 @@ async function viewNote(id) {
       const last = pd.notes.find((x) => x.status === 'signed' && x.id !== n.id);
       if (!last) return toast('No previous signed visit', 'warn');
       const ld = (await api('GET', `/api/notes/${last.id}`)).note.data;
-      const keys = ['points', 'position', 'needle_spec', 'retention_min', 'e_stim', 'cupping', 'moxa', 'gua_sha', 'tuina', 'herbal', 'tongue', 'pulse', 'working_dx', 'tcm_pattern'];
+      const keys = ['points', 'retention_min', 'other_tx', 'tongue', 'pulse', 'working_dx', 'tcm_pattern'];
       const merged = { ...collect() };
       keys.forEach((k) => { if (ld[k] !== undefined && ld[k] !== '' && !(Array.isArray(merged[k]) ? merged[k].length : merged[k])) merged[k] = ld[k]; });
       clearTimeout(timer); await api('PUT', `/api/notes/${id}`, { data: merged, visit_date: $('#vdate').value });
@@ -954,8 +947,7 @@ async function viewReceiptNew(pid) {
         ${fieldHtml({ k: 'tax_rate_percent', l: 'Tax %', t: 'number', def: s.tax_rate_percent || 0 })}
         ${fieldHtml({ k: 'payment_method', l: 'Payment method', t: 'select', opts: ['', 'Debit', 'Credit card', 'Cash', 'E-transfer', 'Direct billing – insurer', 'ICBC', 'Unpaid'] })}
         ${fieldHtml({ k: 'paid', l: 'Amount paid now ($) – blank = full amount', t: 'number' })}
-        ${fieldHtml({ k: 'payer', l: 'Payer (if not the patient)' })}
-        ${fieldHtml({ k: 'notes', l: 'Notes (e.g., ICBC claim #, insurer reference)', wide: true })}
+
       </div><p id="tot" style="font-weight:700;margin-top:.5rem"></p></div>
     <div class="sticky-actions row end"><a class="btn ghost" href="#/receipts">Cancel</a><button class="primary">Issue receipt</button></div></form>`, { active: 'receipts' });
   const priceOf = (name) => { const x = services.find((sv) => sv.name === name); return x ? x.price : null; };
