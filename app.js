@@ -240,7 +240,7 @@ function viewLogin() {
 /* ------------------------------------------------------------ patients */
 async function viewPatients() {
   render(`<div class="row"><h1 style="margin:0">Patients</h1><span class="spacer"></span>
-      <button class="primary" id="intake">+ New patient – intake on iPad</button><a class="btn" href="#/patient/new">Enter manually</a></div>
+      ${window.CP_PHONE ? '<a class="btn primary" href="#/patient/new">+ New patient</a>' : '<button class="primary" id="intake">+ New patient – intake on iPad</button><a class="btn" href="#/patient/new">Enter manually</a>'}</div>
     <div id="queue" style="margin-top:1rem"></div>
     <div class="card" style="margin-top:1rem">
       <div class="row"><input type="search" id="q" placeholder="Search name, phone, date of birth" style="flex:1">
@@ -262,7 +262,7 @@ async function viewPatients() {
     const [t, i] = await Promise.all([api('GET', '/api/station-tasks'), api('GET', '/api/intakes')]);
     const open = t.tasks.filter((x) => ['queued', 'active'].includes(x.status));
     const paired = t.stations.some((x) => !x.revoked_at);
-    $('#queue').innerHTML = (!paired ? `<div class="banner warn small">No iPad is registered yet. On the iPad, open this app's address followed by <b>/#/station</b> and register it with your password.</div>` : '')
+    $('#queue').innerHTML = (!paired && !window.CP_PHONE ? `<div class="banner warn small">No iPad is registered yet. On the iPad, open this app's address followed by <b>/#/station</b> and register it with your password.</div>` : '')
       + (open.length ? `<div class="card"><div class="section-title" style="margin-top:0">iPad queue</div>${open.map((x) => `<div class="row" style="padding:.3rem 0">
           <span>${esc(TASK_LABEL[x.kind])}${x.first_name ? ` – ${esc(x.first_name)} ${esc(x.last_name)}` : ''}</span><span class="spacer"></span>${waitingChip(x)}</div>`).join('')}</div>` : '')
       + (i.pending.length ? `<div class="card"><div class="section-title" style="margin-top:0">Intake forms to review</div>${i.pending.map((x) => `<div class="list-item" data-pp="${x.patient_id}">
@@ -272,7 +272,7 @@ async function viewPatients() {
     $$('[data-pp]', $('#queue')).forEach((el) => { el.onclick = () => { location.hash = `#/patient/${el.dataset.pp}/profile`; }; });
     if (open.length) watchTasks(() => true, () => { loadQueue().catch(fail); load().catch(fail); });
   };
-  $('#intake').onclick = async () => { try { await sendToIpad({ kind: 'intake_new' }); loadQueue(); } catch (e) { fail(e); } };
+  if ($('#intake')) $('#intake').onclick = async () => { try { await sendToIpad({ kind: 'intake_new' }); loadQueue(); } catch (e) { fail(e); } };
   let t; $('#q').oninput = () => { clearTimeout(t); t = setTimeout(() => load().catch(fail), 250); };
   $('#all').onchange = () => load().catch(fail);
   await Promise.all([load(), loadQueue()]);

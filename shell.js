@@ -83,6 +83,7 @@ async function unwrapRecovery(file, rk) {
   } catch (e) { throw new Error('이 복구 키로는 열리지 않습니다. 새로 발급되어 폐기된 키이거나 다른 키입니다.'); }
 }
 /* Recovery key text: 52 Crockford base32 characters for the 256 bits, then 4 check characters; groups of 4. */
+const STANDALONE = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;   // opened from the home screen
 const B32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 function b32enc(bytes) {
   let bits = 0, val = 0, out = '';
@@ -125,7 +126,35 @@ const open_ = async (blob) => (await openWith(blob, [S.key, S.altKey]))[0];
 
 /* ---------------------------------------------------------------- Google Drive (only files this app created: drive.file) */
 const API = 'https://www.googleapis.com/drive/v3', UP = 'https://www.googleapis.com/upload/drive/v3';
-const FIELDS = 'id,name,version,size,modifiedTime';
+const FIELDS = 'id,name,version,size,modifiedTime,md5Checksum';
+/* Drive's "version" number also goes up for changes made inside Google (not by any device), so it cannot tell whether
+   another device saved. The content fingerprint (MD5) can: it changes only when the file's bytes change. Every file
+   record from Drive carries tag = "md5:<hex>", and after an upload the phone computes the same tag itself. */
+const tagFile = (f) => (f && f.id && f.md5Checksum ? { ...f, version: 'md5:' + f.md5Checksum } : f);
+function md5hex(bytes) {
+  const K = new Int32Array(64), S4 = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+  for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0;
+  const n = bytes.length, total = (((n + 8) >>> 6) + 1) * 64, m = new Uint8Array(total);
+  m.set(bytes); m[n] = 0x80;
+  const dv = new DataView(m.buffer); dv.setUint32(total - 8, (n * 8) >>> 0, true); dv.setUint32(total - 4, Math.floor(n / 0x20000000), true);
+  let a0 = 0x67452301, b0 = 0xefcdab89 | 0, c0 = 0x98badcfe | 0, d0 = 0x10325476;
+  const W = new Int32Array(16);
+  for (let off = 0; off < total; off += 64) {
+    for (let j = 0; j < 16; j++) W[j] = dv.getInt32(off + j * 4, true);
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F, g;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; } else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) & 15; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) & 15; } else { F = C ^ (B | ~D); g = (7 * i) & 15; }
+      const t = D; D = C; C = B;
+      const x = (A + F + K[i] + W[g]) | 0, r = S4[(i >> 4) * 4 + (i & 3)];
+      B = (B + ((x << r) | (x >>> (32 - r)))) | 0; A = t;
+    }
+    a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
+  }
+  const out = new DataView(new ArrayBuffer(16)); [a0, b0, c0, d0].forEach((v, i) => out.setInt32(i * 4, v, true));
+  return Array.from(new Uint8Array(out.buffer), (x) => x.toString(16).padStart(2, '0')).join('');
+}
 function realDrive() {
   const call = async (method, url, { body, headers = {}, as = 'json' } = {}) => {
     if (!S.token || Date.now() > S.tokenExp - 60000) throw new AuthError('Google 연결이 만료되었습니다.');
@@ -154,11 +183,12 @@ function realDrive() {
     account: async () => { try { return (await call('GET', `${API}/about?fields=user(emailAddress)`)).user.emailAddress; } catch (e) { if (e instanceof AuthError || e instanceof Offline) throw e; return ''; } },
     findFolder: async () => (await call('GET', `${API}/files?q=${q(`name='${FOLDER}' and mimeType='application/vnd.google-apps.folder' and trashed=false`)}&fields=files(id)`)).files[0]?.id || null,
     makeFolder: async () => (await call('POST', `${API}/files?fields=id`, { body: JSON.stringify({ name: FOLDER, mimeType: 'application/vnd.google-apps.folder' }), headers: { 'Content-Type': 'application/json' } })).id,
-    list: async (folder) => (await call('GET', `${API}/files?q=${q(`'${folder}' in parents and trashed=false`)}&pageSize=1000&fields=files(${FIELDS})`)).files,
-    meta: (id) => call('GET', `${API}/files/${id}?fields=${FIELDS}`),
+    list: async (folder) => (await call('GET', `${API}/files?q=${q(`'${folder}' in parents and trashed=false`)}&pageSize=1000&fields=files(${FIELDS})`)).files.map(tagFile),
+    meta: async (id) => tagFile(await call('GET', `${API}/files/${id}?fields=${FIELDS}`)),
     get: (id) => call('GET', `${API}/files/${id}?alt=media`, { as: 'buf' }),
-    create: (folder, name, data, mime) => upload({ name, parents: [folder] }, data, null, mime),
-    update: (id, data, mime) => upload({}, data, id, mime),
+    create: async (folder, name, data, mime) => tagFile(await upload({ name, parents: [folder] }, data, null, mime)),
+    update: async (id, data, mime) => tagFile(await upload({}, data, id, mime)),
+    tagOf: (bytes) => 'md5:' + md5hex(bytes),       // what Drive will report for these bytes
     remove: (id) => call('DELETE', `${API}/files/${id}`),
     // Drive keeps earlier versions of a file for about 30 days. After the key file changes, older versions (which
     // still open with an old passphrase or recovery key) are deleted. Best effort: Drive never deletes the newest one.
@@ -178,7 +208,9 @@ function mockDrive() {
   const load = async () => { try { return JSON.parse((window.CP_MOCK_STORE ? await window.CP_MOCK_STORE.get() : localStorage.getItem('cpMockDrive')) || '{"n":1,"f":{}}'); } catch (e) { return { n: 1, f: {} }; } };
   const save = async (d) => { const t = JSON.stringify(d); if (window.CP_MOCK_STORE) await window.CP_MOCK_STORE.set(t); else localStorage.setItem('cpMockDrive', t); };
   const chk = () => { if (window.CP_MOCK_OFFLINE) throw new Offline('인터넷에 연결되어 있지 않습니다.'); };
-  const pub = (f) => ({ id: f.id, name: f.name, version: String(f.version), size: String(unb64(f.data).length), modifiedTime: f.mt });
+  // Like real Drive: reports an MD5 of the content, and (CP_MOCK_BUMP) raises "version" on its own without any change.
+  const pub = (f) => tagFile({ id: f.id, name: f.name, version: String(f.version + (window.CP_MOCK_BUMP ? Math.floor(Math.random() * 5) : 0)),
+    size: String(unb64(f.data).length), modifiedTime: f.mt, md5Checksum: f.folder ? undefined : md5hex(unb64(f.data)) });
   return {
     account: async () => 'demo@example.com',
     findFolder: async () => { chk(); const d = await load(); return Object.values(d.f).find((f) => f.folder && f.name === FOLDER)?.id || null; },
@@ -192,6 +224,7 @@ function mockDrive() {
       f.data = raw; f.version += 1; f.mt = new Date().toISOString(); await save(d); return pub(f); },
     remove: async (id) => { chk(); const d = await load(); delete d.f[id]; await save(d); },
     dropOldVersions: async () => 0,
+    tagOf: (bytes) => 'md5:' + md5hex(bytes),
   };
 }
 const drive = CFG.mockDrive ? mockDrive() : realDrive();
@@ -259,7 +292,9 @@ function showRecovery(rk, keyId) {
       <p>암호화 암호를 잊었을 때 이 키로 기록을 열고 새 암호를 정할 수 있습니다. <b>이 화면에서 한 번만 보여 줍니다.</b></p>
       <div class="rk" id="rk">${groups.map((g) => `<span>${g}</span>`).join(' ')}</div>
       <p class="muted">이 키와 Google 계정이 있으면 누구든 기록을 열 수 있습니다. 암호화 암호와 <b>다른 곳</b>에 보관하세요 (예: 암호는 클리닉 금고, 복구 키는 집 금고). 사진·메모 앱·이메일에 저장하지 마세요.</p>
-      <div class="row"><button type="button" id="pr">인쇄</button><button type="button" id="dl">파일로 저장</button></div>
+      ${STANDALONE ? `<div class="row"><button type="button" id="dl">파일로 저장</button></div>
+        <p class="muted">홈 화면 앱에서는 인쇄 버튼이 동작하지 않습니다. 인쇄하려면 <b>파일로 저장 → 기타… → 파일에 저장 → 나의 iPhone</b>(iCloud Drive 말고)에 저장한 뒤, 파일 앱에서 열어 <b>공유 → 프린트</b>하고 파일은 지우세요. 손으로 옮겨 적는 것이 가장 안전합니다. 다른 앱으로 열지 마세요.</p>`
+        : '<div class="row"><button type="button" id="pr">인쇄</button><button type="button" id="dl">파일로 저장</button></div>'}
       <form id="f"><label>확인: 마지막 두 묶음을 입력하세요 (••••-••••)<input id="t" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
       <label class="chk"><input type="checkbox" id="ack"> 복구 키를 인쇄하거나 종이에 적어 따로 보관했습니다.</label>
       <button class="primary big">다음</button>${CANCEL}<p class="err" id="e"></p></form>`);
@@ -267,7 +302,7 @@ function showRecovery(rk, keyId) {
     const sheet = `Careplus EMR — 복구 키 (Recovery key)\n\n${text}\n\n발급일 ${day} · 열쇠 ID ${keyId}\n\n` +
       `이 키는 암호화 암호를 잊었을 때 Google Drive의 진료기록을 여는 데 씁니다.\n이 키와 클리닉 Google 계정이 있으면 기록을 열 수 있으니 금고에 보관하고, 암호화 암호와 다른 곳에 두세요.\n` +
       `새 복구 키를 발급하면 이 키는 더 이상 쓸 수 없습니다.\n`;
-    $('#pr').onclick = () => { const d = document.createElement('pre'); d.id = 'printsheet'; d.textContent = sheet; document.body.appendChild(d);
+    if ($('#pr')) $('#pr').onclick = () => { const d = document.createElement('pre'); d.id = 'printsheet'; d.textContent = sheet; document.body.appendChild(d);
       const done = () => { d.remove(); window.removeEventListener('afterprint', done); }; window.addEventListener('afterprint', done); window.print(); setTimeout(done, 60e3); };
     $('#dl').onclick = () => { const u = URL.createObjectURL(new Blob([sheet], { type: 'text/plain;charset=utf-8' }));
       const a = document.createElement('a'); a.href = u; a.download = `Careplus-recovery-key-${day}.txt`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60e3); };
@@ -354,7 +389,7 @@ async function save() {
       const r = S.dbId ? await drive.update(S.dbId, new Blob([p.data]), 'application/octet-stream')
         : await drive.create(S.folderId, DBNAME, new Blob([p.data]), 'application/octet-stream');
       if (+r.size !== p.data.length) throw new Error('Drive에 올라간 크기가 다릅니다.');
-      S.dbId = r.id; S.version = r.version;
+      S.dbId = r.id; S.version = drive.tagOf ? drive.tagOf(p.data) : r.version;
       const still = await idb.get('pending');
       if (still && still.at === p.at) await idb.del('pending');   // only now is the phone copy removed
       S.lastSaved = new Date();
@@ -538,7 +573,7 @@ async function finishRotation(file, stagedId, newKey, oldKey, oldId) {
     const u = await drive.update(f.id, new Blob([sealed]), 'application/octet-stream');
     if (+u.size !== sealed.length) throw new Error(`${f.name}: Drive에 올라간 크기가 다릅니다. 다시 시도하세요.`);
     const [check] = await openWith(await drive.get(f.id), [newKey]); check.fill(0);   // read back: opens with the new key
-    if (f.id === S.dbId) S.version = u.version;
+    if (f.id === S.dbId) S.version = drive.tagOf ? drive.tagOf(sealed) : u.version;
     await drive.dropOldVersions(f.id);                           // earlier versions were encrypted with the old key
   }
   progress('열쇠 파일을 바꾸는 중…', 95);
