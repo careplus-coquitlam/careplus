@@ -332,6 +332,7 @@ function schedule() { S.dirty = true; clearTimeout(S.timer); S.timer = setTimeou
 async function save() {
   if (L.closing && !S.dirty && !S.saving) return { ok: true };
   if (S.rotating) return { ok: false, error: '열쇠 교체 중입니다. 끝나면 저장됩니다.' };
+  if (!S.py || !S.key) return { ok: true };                  // nothing opened yet: nothing to save, no status to show
   if (S.saving) { S.again = true; return S.saving; }
   S.saving = (async () => {
     try {
@@ -393,7 +394,7 @@ async function dailyCopy(sealed) {
 function openFrame() {
   hideScreen();
   const f = $('#app'); S.frame = f; f.hidden = false;
-  f.src = 'app.html#/patients';
+  f.src = 'app.html?t=' + Date.now() + '#/patients';      // always the current version of the chart screen
 }
 window.addEventListener('message', async (ev) => {
   if (!S.frame || ev.source !== S.frame.contentWindow || ev.origin !== location.origin) return;
@@ -664,7 +665,7 @@ document.addEventListener('click', (e) => { if (e.target.id === 'pill' && S.stat
 async function boot() {
   try {
     progress('앱을 불러오는 중… (처음 한 번은 10~20초)', 10);
-    const [srvSrc, adSrc] = await Promise.all(['server.py', 'adapter.py'].map((f) => fetch(f).then((r) => { if (!r.ok) throw new Error(f); return r.text(); })));
+    const [srvSrc, adSrc] = await Promise.all(['server.py', 'adapter.py'].map((f) => fetch(f, { cache: 'no-cache' }).then((r) => { if (!r.ok) throw new Error(f); return r.text(); })));
     const pyReady = (async () => {
       const py = await loadPyodide({ indexURL: new URL('py/', location.href).href });
       await py.loadPackage(['sqlite3']);
