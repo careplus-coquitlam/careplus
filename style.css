@@ -217,3 +217,4 @@ label.btn { cursor: pointer; }
   .doc-page { width: calc(50% - .4rem); }
   .tabs a { padding: .55rem .65rem; }
 }
+.row.wrap{flex-wrap:wrap}

@@ -23,3 +23,13 @@ button.big { width: 100%; font-size: 17px; }
 .pill.pending, .pill.auth, .pill.offline { background: #8a5a00; }
 .pill.conflict { background: var(--bad); }
 .pill.saved { opacity: .75; }
+label input:not([type=checkbox]), label textarea { display: block; width: 100%; margin-top: 4px; font-size: 16px; padding: 12px; border: 1px solid #c9cfcc; border-radius: 10px; font-family: inherit; }
+.rk { font: 600 19px/1.7 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .04em; background: #f1f4f2; border: 1px dashed var(--accent); border-radius: 10px; padding: 12px; margin: 0 0 12px; word-spacing: .3em; user-select: none; -webkit-user-select: none; }
+.rk span { white-space: nowrap; }
+.row { margin-bottom: 12px; }
+button.link { border: 0; background: none; min-height: 0; padding: 4px 0; text-decoration: underline; width: 100%; }
+#printsheet { display: none; }
+@media print {
+  body > *:not(#printsheet) { display: none !important; }
+  #printsheet { display: block !important; font: 14px/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; color: #000; }
+}

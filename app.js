@@ -219,7 +219,13 @@ function viewLogin() {
     <h1>${esc(STATE.clinic || 'Careplus EMR')}</h1>
     <form id="f" class="grid" style="grid-template-columns:1fr">
       ${fieldHtml({ k: 'password', l: 'Password', t: 'password', req: true })}
-      <button class="primary">Unlock</button></form></div>`, { nav: false });
+      <button class="primary">Unlock</button></form>
+      ${window.CP_PHONE ? '<p class="small" style="margin-bottom:0"><a href="#" id="forgot">Forgot password? · 비밀번호를 잊었어요</a></p>' : ''}</div>`, { nav: false });
+  if (window.CP_PHONE) $('#forgot').onclick = async (e) => {
+    e.preventDefault();
+    const r = await window.CP_PHONE.shell('resetLogin');
+    if (r && r.ok) toast(r.message, 'ok'); else if (r && r.error && r.error !== '취소했습니다.') toast(r.error, 'bad');
+  };
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
     try {
@@ -1299,6 +1305,7 @@ function wireBodyMap(el, marks, onChange) {
 /* Phone edition: records live encrypted on Google Drive; the page around this screen ("shell") does the storage. */
 async function loadPhoneStoragePanel() {
   const st = await window.CP_PHONE.shell('status');
+  const ki = (await window.CP_PHONE.shell('keyInfo')) || {};
   const s = (await api('GET', '/api/settings')).settings || {};
   const days = s.backup_daily_days || 30;
   $('#bk').innerHTML = `<div class="card">
@@ -1310,8 +1317,15 @@ async function loadPhoneStoragePanel() {
       <tr><td class="muted small">Drive folder</td><td>${esc(st.folder || '—')}</td></tr>
       <tr><td class="muted small">Last saved to Drive</td><td>${st.last_saved ? fmtTs(st.last_saved) : '—'}</td></tr>
       <tr><td class="muted small">Daily copies on Drive</td><td>${(st.snapshots || []).length} (newest ${esc((st.snapshots || [])[0] || '—')})</td></tr>
-      <tr><td class="muted small">Encryption key ID</td><td><code>${esc(st.key_id || '—')}</code></td></tr></tbody></table>
-    <div class="row" style="margin-top:.75rem"><button class="primary" id="savenow">Save to Drive now</button><button class="ghost" id="chpass">Change encryption passphrase</button></div></div>
+      <tr><td class="muted small">Encryption key ID</td><td><code>${esc(st.key_id || '—')}</code>${ki.key_created ? ` <span class="small muted">since ${fmtTs(ki.key_created)}</span>` : ''}</td></tr>
+      <tr><td class="muted small">Recovery key</td><td>${ki.recovery ? `Issued ${fmtTs(ki.recovery_created)}` : '<span class="chip bad">None – issue one now</span>'}</td></tr></tbody></table>
+    <div class="row" style="margin-top:.75rem"><button class="primary" id="savenow">Save to Drive now</button></div></div>
+  <div class="card"><h3 style="margin-top:0">Encryption passphrase &amp; recovery key · 암호화 암호와 복구 키</h3>
+    <p class="small">The records open with the <b>encryption passphrase</b> or the <b>recovery key</b>. Keep both on paper, in different places. Neither is stored on Google Drive or on this phone.</p>
+    <div class="row wrap"><button id="chpass">Change passphrase · 암호 바꾸기</button>
+      <button id="rkey">${ki.recovery ? 'Issue new recovery key · 복구 키 새로 발급' : 'Issue recovery key · 복구 키 발급'}</button>
+      <button class="ghost" id="rekey">Forgot both? Replace key · 둘 다 잊었을 때 열쇠 교체</button></div>
+    <p class="small muted" style="margin-bottom:0">A new recovery key replaces the encryption key and re-encrypts every file on Drive, so the old recovery key stops working everywhere.</p></div>
   <div class="card"><form id="ret" class="grid">
     <label class="fld"><span>Keep daily copies for</span><select name="backup_daily_days">${[30, 90, 365].map((d) => `<option value="${d}" ${d === days ? 'selected' : ''}>${d} days</option>`).join('')}</select></label>
     <label class="chk" style="align-self:end"><input type="checkbox" name="backup_keep_monthly" ${s.backup_keep_monthly !== false ? 'checked' : ''}><span>Also keep one copy per month (indefinitely)</span></label>
@@ -1319,7 +1333,14 @@ async function loadPhoneStoragePanel() {
     <p class="small muted" style="margin-bottom:0">The retention of these copies is separate from the legal retention of patient records (16 years from the last entry, or longer for minors) – the main record on Drive keeps everything.
     To open the records on a laptop, use <b>Restore-Careplus</b> with the passphrase (see the guide).</p></div>`;
   $('#savenow').onclick = async () => { try { const r = await window.CP_PHONE.shell('saveNow'); toast(r.ok ? 'Saved to Google Drive' : (r.error || 'Not saved'), r.ok ? 'ok' : 'bad'); } catch (e) { fail(e); } loadPhoneStoragePanel().catch(fail); };
-  $('#chpass').onclick = () => window.CP_PHONE.shell('changePassphrase');
+  const keyOp = (op) => async () => {
+    const r = await window.CP_PHONE.shell(op);
+    if (r && r.ok) toast(r.message, 'ok'); else if (r && r.error && r.error !== '취소했습니다.') toast(r.error, 'bad');
+    loadPhoneStoragePanel().catch(fail);
+  };
+  $('#chpass').onclick = keyOp('changePassphrase');
+  $('#rkey').onclick = keyOp('reissueRecovery');
+  $('#rekey').onclick = keyOp('replaceKey');
   $('#ret').onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;

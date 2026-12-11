@@ -127,3 +127,37 @@ def settings_json():
         except Exception:
             out[k] = v
     return json.dumps(out)
+
+
+def reset_login(new_password, via):
+    """Set a new chart login password after the page has checked the encryption passphrase or recovery key."""
+    if len(new_password or "") < 10:
+        return json.dumps({"ok": False, "error": "10자 이상으로 정해 주세요."})
+    con = sqlite3.connect(DB)
+    try:
+        u = con.execute("SELECT id FROM users ORDER BY id LIMIT 1").fetchone()
+        if not u:
+            return json.dumps({"ok": False, "error": "아직 앱 계정이 없습니다. 처음 화면에서 계정을 만드세요."})
+        salt, h = srv.hash_pw(new_password)
+        con.execute("UPDATE users SET pw_salt=?, pw_hash=? WHERE id=?", (salt, h, u[0]))
+        con.execute("INSERT INTO audit(ts,actor,ip,action,entity,entity_id,details) VALUES(?,?,?,?,?,?,?)",
+                    (srv.now(), "practitioner (verified with " + ("recovery key" if via == "recovery" else "encryption passphrase") + ")",
+                     "this device", "password_reset", "user", u[0], None))
+        con.commit()
+    finally:
+        con.close()
+    srv.FAILED.clear()
+    with srv.SESSIONS_LOCK:
+        srv.SESSIONS.clear()
+    JAR.clear()
+    return json.dumps({"ok": True})
+
+
+def audit_note(action, note):
+    con = sqlite3.connect(DB)
+    try:
+        con.execute("INSERT INTO audit(ts,actor,ip,action,details) VALUES(?,?,?,?,?)",
+                    (srv.now(), "practitioner", "this device", action, json.dumps({"note": note}, ensure_ascii=False)))
+        con.commit()
+    finally:
+        con.close()

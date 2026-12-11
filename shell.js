@@ -39,18 +39,35 @@ const idb = (() => {
   return { get: (k) => tx('readonly', (s) => s.get(k)), put: (k, v) => tx('readwrite', (s) => s.put(v, k)), del: (k) => tx('readwrite', (s) => s.delete(k)) };
 })();
 
-/* ---------------------------------------------------------------- crypto */
+/* ---------------------------------------------------------------- crypto
+   One random 256-bit data key encrypts the records. The key file on Drive holds that key twice, encrypted
+   (a) with a key derived from the passphrase (PBKDF2-SHA256) and (b) with a key derived from the recovery key
+   (256 random bits, HKDF-SHA256). Either one opens it. Neither the passphrase, the recovery key nor the data key
+   is ever stored on Drive or on this device in readable form. */
+const AAD_REC = enc.encode('careplus-recovery-v1');
 async function kek(pass, salt, iter) {
-  const base = await crypto.subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveKey']);
+  const base = await crypto.subtle.importKey('raw', enc.encode(pass.normalize('NFC')), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iter }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
+async function rkek(rk, salt) {
+  const base = await crypto.subtle.importKey('raw', rk, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt, info: AAD_REC }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
 const importData = (raw) => crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);   // non-extractable
-async function newKeyfile(pass) {
-  const raw = rand(32), salt = rand(16), nonce = rand(12);
-  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: AAD_KEY }, await kek(pass, salt, KDF_ITER), raw);
-  const key = await importData(raw); raw.fill(0);
-  return { key, file: { format: 'careplus-key', v: 1, key_id: hex(rand(8)), created: new Date().toISOString(),
-    kdf: { name: 'PBKDF2-SHA256', iterations: KDF_ITER, salt: b64(salt) }, wrap: { alg: 'AES-256-GCM', nonce: b64(nonce), ct: b64(ct) } } };
+const gcm = async (key, nonce, aad, data) => new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad }, key, data));
+async function passWrap(raw, pass) {
+  const salt = rand(16), nonce = rand(12);
+  return { kdf: { name: 'PBKDF2-SHA256', iterations: KDF_ITER, salt: b64(salt) },
+    wrap: { alg: 'AES-256-GCM', nonce: b64(nonce), ct: b64(await gcm(await kek(pass, salt, KDF_ITER), nonce, AAD_KEY, raw)) } };
+}
+async function recWrap(raw, rk) {
+  const salt = rand(16), nonce = rand(12);
+  return { id: hex(rand(4)), created: new Date().toISOString(), kdf: { name: 'HKDF-SHA256', salt: b64(salt) },
+    alg: 'AES-256-GCM', nonce: b64(nonce), ct: b64(await gcm(await rkek(rk, salt), nonce, AAD_REC, raw)) };
+}
+async function buildKeyfile(raw, keyId, pass, rk) {
+  return { format: 'careplus-key', v: 2, key_id: keyId, created: new Date().toISOString(),
+    ...(await passWrap(raw, pass)), recovery: await recWrap(raw, rk) };
 }
 async function unwrapRaw(file, pass) {
   try {
@@ -58,24 +75,53 @@ async function unwrapRaw(file, pass) {
     return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(file.wrap.nonce), additionalData: AAD_KEY }, k, unb64(file.wrap.ct)));
   } catch (e) { throw new Error('암호가 맞지 않습니다.'); }
 }
-async function rewrap(file, oldPass, newPass) {
-  const raw = await unwrapRaw(file, oldPass), salt = rand(16), nonce = rand(12);
-  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: AAD_KEY }, await kek(newPass, salt, KDF_ITER), raw);
-  raw.fill(0);
-  return { ...file, kdf: { name: 'PBKDF2-SHA256', iterations: KDF_ITER, salt: b64(salt) }, wrap: { alg: 'AES-256-GCM', nonce: b64(nonce), ct: b64(ct) }, rewrapped: new Date().toISOString() };
+async function unwrapRecovery(file, rk) {
+  if (!file.recovery) throw new Error('이 열쇠 파일에는 복구 키가 없습니다.');
+  try {
+    const r = file.recovery, k = await rkek(rk, unb64(r.kdf.salt));
+    return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(r.nonce), additionalData: AAD_REC }, k, unb64(r.ct)));
+  } catch (e) { throw new Error('이 복구 키로는 열리지 않습니다. 새로 발급되어 폐기된 키이거나 다른 키입니다.'); }
+}
+/* Recovery key text: 52 Crockford base32 characters for the 256 bits, then 4 check characters; groups of 4. */
+const B32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+function b32enc(bytes) {
+  let bits = 0, val = 0, out = '';
+  for (const b of bytes) { val = (val << 8) | b; bits += 8; while (bits >= 5) { out += B32[(val >>> (bits - 5)) & 31]; bits -= 5; } val &= (1 << bits) - 1; }
+  if (bits > 0) out += B32[(val << (5 - bits)) & 31];
+  return out;
+}
+function b32dec(str, n) {
+  let bits = 0, val = 0; const out = [];
+  for (const c of str) { const i = B32.indexOf(c); if (i < 0) throw new Error('복구 키에 쓸 수 없는 글자가 있습니다: ' + c);
+    val = (val << 5) | i; bits += 5; if (bits >= 8) { out.push((val >>> (bits - 8)) & 255); bits -= 8; } val &= (1 << bits) - 1; }
+  return Uint8Array.from(out.slice(0, n));
+}
+const rkCheck = async (rk) => b32enc(new Uint8Array(await crypto.subtle.digest('SHA-256', rk)).subarray(0, 3)).slice(0, 4);
+async function rkText(rk) { return (b32enc(rk) + await rkCheck(rk)).match(/.{4}/g).join('-'); }
+async function parseRk(text) {
+  const t = String(text || '').toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1').replace(/U/g, 'V');
+  if (t.length !== 56) throw new Error(`복구 키는 56자(4자씩 14묶음)입니다. 지금 ${t.length}자를 입력했습니다.`);
+  const rk = b32dec(t.slice(0, 52), 32);
+  if ((await rkCheck(rk)) !== t.slice(52)) throw new Error('복구 키에 오타가 있습니다. 한 글자씩 다시 확인해 주세요.');
+  return rk;
 }
 const MAGIC = enc.encode('CPDB1');
-async function seal(bytes) {
+async function seal(bytes, key = S.key) {
   const nonce = rand(12);
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: AAD_DB }, S.key, bytes));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: AAD_DB }, key, bytes));
   const out = new Uint8Array(5 + 12 + ct.length); out.set(MAGIC, 0); out.set(nonce, 5); out.set(ct, 17); return out;
 }
-async function open_(blob) {
+async function openWith(blob, keys) {        // -> [bytes, index of the key that opened it]
   const a = new Uint8Array(blob);
   if (a.length < 33 || String.fromCharCode(...a.subarray(0, 5)) !== 'CPDB1') throw new Error('알 수 없는 파일 형식입니다.');
-  try { return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: a.subarray(5, 17), additionalData: AAD_DB }, S.key, a.subarray(17))); }
-  catch (e) { throw new Error('기록 파일을 풀 수 없습니다. 열쇠가 다르거나 파일이 손상되었습니다.'); }
+  for (let i = 0; i < keys.length; i++) {
+    if (!keys[i]) continue;
+    try { return [new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: a.subarray(5, 17), additionalData: AAD_DB }, keys[i], a.subarray(17))), i]; }
+    catch (e) { /* try the next key */ }
+  }
+  throw new Error('기록 파일을 풀 수 없습니다. 열쇠가 다르거나 파일이 손상되었습니다.');
 }
+const open_ = async (blob) => (await openWith(blob, [S.key, S.altKey]))[0];
 
 /* ---------------------------------------------------------------- Google Drive (only files this app created: drive.file) */
 const API = 'https://www.googleapis.com/drive/v3', UP = 'https://www.googleapis.com/upload/drive/v3';
@@ -114,6 +160,16 @@ function realDrive() {
     create: (folder, name, data, mime) => upload({ name, parents: [folder] }, data, null, mime),
     update: (id, data, mime) => upload({}, data, id, mime),
     remove: (id) => call('DELETE', `${API}/files/${id}`),
+    // Drive keeps earlier versions of a file for about 30 days. After the key file changes, older versions (which
+    // still open with an old passphrase or recovery key) are deleted. Best effort: Drive never deletes the newest one.
+    dropOldVersions: async (id) => {
+      try {
+        const r = await call('GET', `${API}/files/${id}/revisions?fields=revisions(id)&pageSize=200`);
+        const revs = r.revisions || [];
+        for (const v of revs.slice(0, -1)) { try { await call('DELETE', `${API}/files/${id}/revisions/${v.id}`); } catch (e) { /* keep going */ } }
+        return revs.length - 1;
+      } catch (e) { return -1; }
+    },
   };
 }
 /* Test double with the same behaviour, kept in this browser's localStorage. Never used unless the config asks for it. */
@@ -135,6 +191,7 @@ function mockDrive() {
     update: async (id, data) => { chk(); const raw = b64(await new Response(data).arrayBuffer()); const d = await load(); const f = d.f[id];
       f.data = raw; f.version += 1; f.mt = new Date().toISOString(); await save(d); return pub(f); },
     remove: async (id) => { chk(); const d = await load(); delete d.f[id]; await save(d); },
+    dropOldVersions: async () => 0,
   };
 }
 const drive = CFG.mockDrive ? mockDrive() : realDrive();
@@ -171,14 +228,15 @@ function askConnect() {
     $('#go').onclick = async () => { try { await signIn(true); ok(); } catch (e) { $('#e').textContent = e.message; } };
   });
 }
-function askNewPassphrase() {
-  return new Promise((ok) => {
-    screen(`<h1>암호화 암호 만들기</h1>
-      <p>이 암호로 모든 진료기록을 암호화합니다. <b>잃어버리면 누구도 기록을 복구할 수 없습니다.</b> 종이에 적어 안전한 곳(금고 등)에 따로 보관하세요. Google 비밀번호와 다르게 정하세요.</p>
-      <form id="f"><label>암호 (12자 이상, 문장형 권장)<input type="password" id="p1" autocomplete="new-password" required></label>
+function askNewPassphrase(title = '암호화 암호 만들기', intro = '') {
+  return new Promise((ok, no) => {
+    screen(`<h1>${escH(title)}</h1>
+      <p>${intro || '이 암호로 모든 진료기록을 암호화합니다. 다음 화면에서 받는 <b>복구 키</b>와 함께, 둘 다 잃어버리면 누구도 기록을 복구할 수 없습니다.'} 종이에 적어 안전한 곳(금고 등)에 따로 보관하세요. Google 비밀번호, 앱 로그인 비밀번호와 다르게 정하세요.</p>
+      <form id="f"><label>암호 (12자 이상, 영문·숫자·띄어쓰기 권장)<input type="password" id="p1" autocomplete="new-password" required></label>
       <label>암호 확인<input type="password" id="p2" autocomplete="new-password" required></label>
       <label class="chk"><input type="checkbox" id="ack"> 암호를 종이에 적어 따로 보관했습니다.</label>
-      <button class="primary big">만들기</button><p class="err" id="e"></p></form>`);
+      <button class="primary big">다음</button>${CANCEL}<p class="err" id="e"></p></form>`);
+    wireCancel(no);
     $('#f').onsubmit = (e) => { e.preventDefault();
       const p1 = $('#p1').value, p2 = $('#p2').value;
       if (p1.length < 12) return ($('#e').textContent = '12자 이상으로 정해 주세요.');
@@ -187,15 +245,73 @@ function askNewPassphrase() {
       ok(p1); };
   });
 }
-function askPassphrase(file) {
-  return new Promise((ok) => {
-    screen(`<h1>이 기기에서 기록 열기</h1><p>처음 쓰는 기기입니다. 암호화 암호를 한 번 입력하면, 이 기기는 열쇠를 꺼낼 수 없는 형태로 기억합니다.</p>
-      <form id="f"><label>암호화 암호<input type="password" id="p" autocomplete="current-password" required></label>
-      <button class="primary big">열기</button><p class="err" id="e"></p></form>`);
-    $('#f').onsubmit = async (e) => { e.preventDefault(); $('#e').textContent = '확인 중…';
-      try { const raw = await unwrapRaw(file, $('#p').value); const key = await importData(raw); raw.fill(0); ok(key); }
-      catch (err) { $('#e').textContent = err.message; } };
+let CANCEL = '';                       // set to a cancel button for screens opened from settings
+const wireCancel = (no) => { const x = $('#cancel'); if (x) x.onclick = () => { hideScreen(); no(new Error('취소했습니다.')); }; };
+const cancellable = async (fn) => { CANCEL = '<p></p><button type="button" class="big" id="cancel">취소</button>'; try { return await fn(); } finally { CANCEL = ''; } };
+
+/* Show a new recovery key once. It is never stored; the user prints it, saves it as a file, or copies it by hand,
+   then proves it by typing the last two groups. */
+function showRecovery(rk, keyId) {
+  return new Promise(async (ok, no) => {
+    const text = await rkText(rk), day = localDay();
+    const groups = text.split('-'), tail = groups.slice(-2).join('-');
+    screen(`<h1>복구 키</h1>
+      <p>암호화 암호를 잊었을 때 이 키로 기록을 열고 새 암호를 정할 수 있습니다. <b>이 화면에서 한 번만 보여 줍니다.</b></p>
+      <div class="rk" id="rk">${groups.map((g) => `<span>${g}</span>`).join(' ')}</div>
+      <p class="muted">이 키와 Google 계정이 있으면 누구든 기록을 열 수 있습니다. 암호화 암호와 <b>다른 곳</b>에 보관하세요 (예: 암호는 클리닉 금고, 복구 키는 집 금고). 사진·메모 앱·이메일에 저장하지 마세요.</p>
+      <div class="row"><button type="button" id="pr">인쇄</button><button type="button" id="dl">파일로 저장</button></div>
+      <form id="f"><label>확인: 마지막 두 묶음을 입력하세요 (••••-••••)<input id="t" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
+      <label class="chk"><input type="checkbox" id="ack"> 복구 키를 인쇄하거나 종이에 적어 따로 보관했습니다.</label>
+      <button class="primary big">다음</button>${CANCEL}<p class="err" id="e"></p></form>`);
+    wireCancel(no);
+    const sheet = `Careplus EMR — 복구 키 (Recovery key)\n\n${text}\n\n발급일 ${day} · 열쇠 ID ${keyId}\n\n` +
+      `이 키는 암호화 암호를 잊었을 때 Google Drive의 진료기록을 여는 데 씁니다.\n이 키와 클리닉 Google 계정이 있으면 기록을 열 수 있으니 금고에 보관하고, 암호화 암호와 다른 곳에 두세요.\n` +
+      `새 복구 키를 발급하면 이 키는 더 이상 쓸 수 없습니다.\n`;
+    $('#pr').onclick = () => { const d = document.createElement('pre'); d.id = 'printsheet'; d.textContent = sheet; document.body.appendChild(d);
+      const done = () => { d.remove(); window.removeEventListener('afterprint', done); }; window.addEventListener('afterprint', done); window.print(); setTimeout(done, 60e3); };
+    $('#dl').onclick = () => { const u = URL.createObjectURL(new Blob([sheet], { type: 'text/plain;charset=utf-8' }));
+      const a = document.createElement('a'); a.href = u; a.download = `Careplus-recovery-key-${day}.txt`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60e3); };
+    $('#f').onsubmit = (e) => { e.preventDefault();
+      const t = $('#t').value.toUpperCase().replace(/\s/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+      if (t.replace(/-/g, '') !== tail.replace(/-/g, '')) return ($('#e').textContent = '마지막 두 묶음이 맞지 않습니다. 적어 둔 키를 다시 확인해 주세요.');
+      if (!$('#ack').checked) return ($('#e').textContent = '복구 키를 따로 보관했는지 확인해 주세요.');
+      ok(); };
   });
+}
+/* Ask for the passphrase or the recovery key; resolves with the raw data key (caller wipes it). */
+function askSecret(file, { title, intro, allowRecovery = true, startWith = 'pass' }) {
+  return new Promise((ok, no) => {
+    const draw = (mode) => {
+      screen(`<h1>${escH(title)}</h1><p>${intro}</p>
+        <form id="f">${mode === 'pass'
+          ? '<label>암호화 암호<input type="password" id="p" autocomplete="current-password" required></label>'
+          : '<label>복구 키 (56자, 띄어쓰기·하이픈은 상관없음)<textarea id="p" rows="3" autocomplete="off" autocapitalize="characters" spellcheck="false" required></textarea></label>'}
+        <button class="primary big">확인</button><p class="err" id="e"></p></form>
+        ${allowRecovery ? `<p></p><button type="button" class="link" id="sw">${mode === 'pass' ? '암호를 잊었어요 – 복구 키로 열기' : '암호화 암호로 열기'}</button>` : ''}${CANCEL}`);
+      wireCancel(no);
+      if (allowRecovery) $('#sw').onclick = () => draw(mode === 'pass' ? 'rk' : 'pass');
+      $('#f').onsubmit = async (e) => { e.preventDefault(); $('#e').textContent = '확인 중…';
+        try {
+          if (mode === 'pass') ok({ raw: await unwrapRaw(file, $('#p').value), via: 'passphrase' });
+          else { const rk = await parseRk($('#p').value); const raw = await unwrapRecovery(file, rk); rk.fill(0); ok({ raw, via: 'recovery' }); }
+        } catch (err) { $('#e').textContent = err.message; } };
+    };
+    draw(startWith);
+  });
+}
+async function putKeyfile(file) {           // replace careplus-key.json, then remove older versions Drive keeps
+  const f = S.files.find((x) => x.name === KEYNAME);
+  const r = f ? await drive.update(f.id, new Blob([JSON.stringify(file, null, 1)]), 'application/json')
+    : await drive.create(S.folderId, KEYNAME, new Blob([JSON.stringify(file, null, 1)]), 'application/json');
+  if (!f) S.files.push(r);
+  S.kf = file;
+  await drive.dropOldVersions(r.id);
+  return r;
+}
+async function freshKeyfile() {
+  try { const f = S.files.find((x) => x.name === KEYNAME); if (f) S.kf = JSON.parse(new TextDecoder().decode(await drive.get(f.id))); } catch (e) { if (!(e instanceof Offline)) throw e; }
+  if (!S.kf) throw new Error('열쇠 파일을 읽지 못했습니다. 인터넷 연결을 확인하세요.');
+  return S.kf;
 }
 
 /* ---------------------------------------------------------------- status pill */
@@ -215,6 +331,7 @@ async function savePending(sealed) { await idb.put('pending', { keyId: S.keyId, 
 function schedule() { S.dirty = true; clearTimeout(S.timer); S.timer = setTimeout(() => save().catch(() => {}), 2500); }
 async function save() {
   if (L.closing && !S.dirty && !S.saving) return { ok: true };
+  if (S.rotating) return { ok: false, error: '열쇠 교체 중입니다. 끝나면 저장됩니다.' };
   if (S.saving) { S.again = true; return S.saving; }
   S.saving = (async () => {
     try {
@@ -300,27 +417,139 @@ window.addEventListener('message', async (ev) => {
     } else if (m.op === 'saveNow') {
       if (S.state === 'auth') { try { await signIn(true); } catch (e) { /* reported below */ } }
       res = await save();
-    } else if (m.op === 'changePassphrase') { changePassphrase(); res = { ok: true }; }
+    } else if (KEYOPS[m.op]) {
+      if (S.busy) res = { ok: false, error: '다른 작업이 진행 중입니다.' };
+      else { S.busy = true; try { res = await cancellable(KEYOPS[m.op]); } catch (e) { res = { ok: false, error: e.message }; } finally { S.busy = false; hideScreen(); } }
+    } else if (m.op === 'keyInfo') {
+      res = { key_id: S.keyId, key_created: S.kf && S.kf.created, recovery: !!(S.kf && S.kf.recovery),
+        recovery_created: S.kf && S.kf.recovery && S.kf.recovery.created, passphrase_changed: S.kf && S.kf.rewrapped };
+    }
     ev.source.postMessage({ cp: 'shell-res', id: m.id, res }, location.origin);
   }
 });
-async function changePassphrase() {
-  screen(`<h1>암호화 암호 바꾸기</h1><p>기록 자체는 다시 암호화하지 않고, 열쇠를 감싸는 암호만 바꿉니다. 새 암호도 종이에 적어 보관하세요.</p>
-    <form id="f"><label>현재 암호<input type="password" id="o" required></label><label>새 암호 (12자 이상)<input type="password" id="n1" required></label>
-    <label>새 암호 확인<input type="password" id="n2" required></label>
-    <div class="row"><button type="button" id="x">취소</button><button class="primary">바꾸기</button></div><p class="err" id="e"></p></form>`);
-  $('#x').onclick = () => { $('#ov').hidden = true; };
-  $('#f').onsubmit = async (e) => { e.preventDefault();
-    if ($('#n1').value.length < 12) return ($('#e').textContent = '12자 이상으로 정해 주세요.');
-    if ($('#n1').value !== $('#n2').value) return ($('#e').textContent = '새 암호 두 개가 다릅니다.');
-    $('#e').textContent = '바꾸는 중…';
+/* ---------------------------------------------------------------- key management (settings, login reset) */
+const needOnline = () => { if (!S.folderId) throw new Error('오프라인으로 열린 상태에서는 할 수 없습니다. 인터넷에 연결한 뒤 앱을 다시 여세요.'); };
+const KEYOPS = {
+  // Change the passphrase: the data key and the records stay the same; only its passphrase wrapping changes.
+  async changePassphrase() {
+    needOnline();
+    const kf = await freshKeyfile();
+    const { raw } = await askSecret(kf, { title: '암호화 암호 바꾸기', intro: '현재 암호화 암호를 입력하세요. 잊었다면 복구 키로도 됩니다.' });
     try {
-      const keyFile = S.files.find((x) => x.name === KEYNAME);
-      const cur = JSON.parse(new TextDecoder().decode(await drive.get(keyFile.id)));
-      const next = await rewrap(cur, $('#o').value, $('#n1').value);
-      await drive.update(keyFile.id, new Blob([JSON.stringify(next, null, 1)]), 'application/json');
-      $('#ov').hidden = true;
-    } catch (err) { $('#e').textContent = err.message; } };
+      const pass = await askNewPassphrase('새 암호화 암호', '기록과 복구 키는 그대로이고, 열쇠를 감싸는 암호만 바뀝니다. 바꾼 뒤에는 옛 암호로 열리지 않습니다.');
+      progress('바꾸는 중…', 60);
+      await putKeyfile({ ...kf, ...(await passWrap(raw, pass)), rewrapped: new Date().toISOString() });
+    } finally { raw.fill(0); }
+    return { ok: true, message: '암호화 암호를 바꿨습니다.' };
+  },
+  // New recovery key. The old one must stop working everywhere, so the data key itself is replaced and every
+  // record file on Drive (main record, daily and conflict copies) is re-encrypted with the new key.
+  async reissueRecovery() {
+    needOnline();
+    const kf = await freshKeyfile();
+    const intro = '새 복구 키를 발급하면 <b>지금 복구 키는 더 이상 쓸 수 없습니다.</b> 이를 위해 열쇠 자체를 바꾸고 Drive의 모든 기록 파일(일별 사본 포함)을 새 열쇠로 다시 암호화합니다. 암호화 암호는 그대로입니다. 현재 암호화 암호를 입력하세요.';
+    let pass = null;
+    await new Promise((ok, no) => {
+      screen(`<h1>복구 키 새로 발급</h1><p>${intro}</p><form id="f"><label>암호화 암호<input type="password" id="p" autocomplete="current-password" required></label>
+        <button class="primary big">확인</button><p class="err" id="e"></p></form>${CANCEL}`);
+      wireCancel(no);
+      $('#f').onsubmit = async (e) => { e.preventDefault(); $('#e').textContent = '확인 중…';
+        try { const raw = await unwrapRaw(kf, $('#p').value); raw.fill(0); pass = $('#p').value; ok(); } catch (err) { $('#e').textContent = err.message; } };
+    });
+    await rotate(pass, '복구 키를 새로 발급했습니다. 이전 복구 키는 폐기되었습니다.');
+    return { ok: true, message: '새 복구 키를 발급했습니다. 이전 복구 키는 더 이상 열리지 않습니다.' };
+  },
+  // Lost both the passphrase and the recovery key, but this phone still has the key: set a new passphrase and a
+  // new recovery key by replacing the key and re-encrypting everything. Needs the app login password.
+  async replaceKey() {
+    needOnline();
+    await new Promise((ok, no) => {
+      screen(`<h1>열쇠 교체 (암호와 복구 키를 모두 잊었을 때)</h1>
+        <p>이 아이폰이 아직 열쇠를 기억하고 있어서 가능합니다. 새 열쇠를 만들고 Drive의 모든 기록 파일을 다시 암호화한 뒤, 새 암호화 암호와 새 복구 키를 정합니다. 이전 암호와 복구 키는 더 이상 쓸 수 없습니다.</p>
+        <p>본인 확인을 위해 <b>앱 로그인 비밀번호</b>를 입력하세요.</p>
+        <form id="f"><label>앱 로그인 비밀번호<input type="password" id="p" autocomplete="current-password" required></label>
+        <button class="primary big">확인</button><p class="err" id="e"></p></form>${CANCEL}`);
+      wireCancel(no);
+      $('#f').onsubmit = async (e) => { e.preventDefault(); $('#e').textContent = '확인 중…';
+        const r = JSON.parse(S.py.globals.get('handle')('POST', '/api/verify-password', JSON.stringify({ 'Content-Type': 'application/json', 'X-Requested-With': 'careplus' }), JSON.stringify({ password: $('#p').value })));
+        if (r.status === 200) ok(); else $('#e').textContent = r.status === 401 ? '앱에 로그인한 상태에서만 할 수 있습니다.' : r.status === 429 ? '잠시 후 다시 시도하세요 (5분).' : '비밀번호가 맞지 않습니다.'; };
+    });
+    const pass = await askNewPassphrase('새 암호화 암호', '새 열쇠를 감쌀 암호입니다.');
+    await rotate(pass, '열쇠를 교체했습니다 (새 암호화 암호와 새 복구 키).');
+    return { ok: true, message: '열쇠를 교체했습니다. 새 암호화 암호와 새 복구 키로만 열립니다.' };
+  },
+  // Forgot the app login password: prove you hold the encryption passphrase or recovery key, then set a new one.
+  async resetLogin() {
+    const kf = S.folderId ? await freshKeyfile() : S.kf;
+    if (!kf) throw new Error('열쇠 파일을 확인할 수 없습니다. 인터넷 연결 후 다시 여세요.');
+    const { raw, via } = await askSecret(kf, { title: '앱 로그인 비밀번호 재설정', intro: '암호화 암호나 복구 키로 본인임을 확인한 뒤 새 로그인 비밀번호를 정합니다.' });
+    raw.fill(0);
+    const pw = await new Promise((ok, no) => {
+      screen(`<h1>새 앱 로그인 비밀번호</h1><p>매일 앱을 열 때 쓰는 비밀번호입니다. 암호화 암호와 다르게 정하세요.</p>
+        <form id="f"><label>새 비밀번호 (10자 이상)<input type="password" id="n1" autocomplete="new-password" required></label>
+        <label>새 비밀번호 확인<input type="password" id="n2" autocomplete="new-password" required></label>
+        <button class="primary big">바꾸기</button><p class="err" id="e"></p></form>${CANCEL}`);
+      wireCancel(no);
+      $('#f').onsubmit = (e) => { e.preventDefault();
+        if ($('#n1').value.length < 10) return ($('#e').textContent = '10자 이상으로 정해 주세요.');
+        if ($('#n1').value !== $('#n2').value) return ($('#e').textContent = '두 비밀번호가 다릅니다.');
+        ok($('#n1').value); };
+    });
+    const r = JSON.parse(S.py.globals.get('reset_login')(pw, via));
+    if (!r.ok) throw new Error(r.error);
+    schedule();
+    return { ok: true, message: '앱 로그인 비밀번호를 바꿨습니다. 새 비밀번호로 로그인하세요.' };
+  },
+};
+
+/* Replace the data key. Order matters so that an interruption never leaves a file nobody can open:
+   1) the new key file is put on Drive under a separate name and the new key is kept on this phone,
+   2) every record file is re-encrypted (each one opens with either key meanwhile),
+   3) only then careplus-key.json is replaced and the staged file removed. Boot finishes an interrupted run. */
+const KEYNEXT = 'careplus-key-next.json';
+async function rotate(pass, auditNote) {
+  progress('저장 중…', 5);
+  clearTimeout(S.timer);
+  const r = await save(); if (!r.ok) throw new Error('먼저 Drive 저장이 끝나야 합니다: ' + (r.error || ''));
+  S.rotating = true;
+  try {
+    const raw = rand(32), keyId = hex(rand(8)), rk = rand(32);
+    await showRecovery(rk, keyId);
+    progress('새 열쇠를 만드는 중…', 10);
+    const file = await buildKeyfile(raw, keyId, pass, rk); rk.fill(0);
+    const newKey = await importData(raw); raw.fill(0);
+    await idb.put('key:' + keyId, newKey);
+    const staged = await drive.create(S.folderId, KEYNEXT, new Blob([JSON.stringify(file, null, 1)]), 'application/json');
+    S.files.push(staged);
+    await finishRotation(file, staged.id, newKey, S.key, S.keyId);
+    try { S.py.globals.get('audit_note')('encryption_key_replaced', auditNote); schedule(); } catch (e) { /* the record of it is the new key file */ }
+  } finally { S.rotating = false; }
+  if (S.dirty) await save();
+}
+async function finishRotation(file, stagedId, newKey, oldKey, oldId) {
+  const files = (await drive.list(S.folderId)).filter((f) => /\.cpdb$/.test(f.name));
+  let i = 0;
+  for (const f of files) {
+    progress(`기록 파일을 새 열쇠로 다시 암호화하는 중… (${++i}/${files.length})`, 15 + Math.round(75 * i / files.length));
+    const [bytes, which] = await openWith(await drive.get(f.id), [newKey, oldKey]);
+    if (which === 0) { bytes.fill(0); continue; }               // done before an interruption
+    const sealed = await seal(bytes, newKey); bytes.fill(0);
+    const u = await drive.update(f.id, new Blob([sealed]), 'application/octet-stream');
+    if (+u.size !== sealed.length) throw new Error(`${f.name}: Drive에 올라간 크기가 다릅니다. 다시 시도하세요.`);
+    const [check] = await openWith(await drive.get(f.id), [newKey]); check.fill(0);   // read back: opens with the new key
+    if (f.id === S.dbId) S.version = u.version;
+    await drive.dropOldVersions(f.id);                           // earlier versions were encrypted with the old key
+  }
+  progress('열쇠 파일을 바꾸는 중…', 95);
+  await putKeyfile(file);
+  await drive.remove(stagedId); S.files = S.files.filter((x) => x.id !== stagedId);
+  S.key = newKey; S.altKey = null; S.keyId = file.key_id;
+  if (oldId && oldId !== file.key_id) await idb.del('key:' + oldId);
+  const p = await idb.get('pending');
+  if (p && p.keyId === oldId) {                                  // normally none (saved before starting); keep it, re-encrypted
+    const [bytes] = await openWith(p.data, [oldKey, newKey]);
+    await idb.put('pending', { ...p, keyId: file.key_id, data: await seal(bytes, newKey), base: S.version }); bytes.fill(0);
+  }
 }
 
 /* ---------------------------------------------------------------- one device at a time
@@ -444,7 +673,7 @@ async function boot() {
     })();
     let offline = false;
     if (!CFG.mockDrive && !CFG.googleClientId) throw new Error('설정 파일(config.js)에 Google Client ID가 없습니다. 설치 안내를 확인하세요.');
-    let keyFileObj = null;
+    let keyFileObj = null, nextObj = null, nextId = null;
     try {
       await loadGis();
       try { await signIn(false); } catch (e) { await askConnect(); }
@@ -452,33 +681,52 @@ async function boot() {
       S.account = await drive.account(); if (S.account) localStorage.setItem('cpAccount', S.account);
       S.folderId = await drive.findFolder() || await drive.makeFolder();
       S.files = await drive.list(S.folderId);
-      const kf = S.files.find((x) => x.name === KEYNAME), dbf = S.files.find((x) => x.name === DBNAME);
+      const kf = S.files.find((x) => x.name === KEYNAME), dbf = S.files.find((x) => x.name === DBNAME), nf = S.files.find((x) => x.name === KEYNEXT);
       if (dbf) { S.dbId = dbf.id; S.version = dbf.version; }
       if (kf) keyFileObj = JSON.parse(new TextDecoder().decode(await drive.get(kf.id)));
       else if (dbf) throw new Error('Drive에 기록 파일은 있는데 열쇠 파일(careplus-key.json)이 없습니다. 열쇠 파일을 복원해야 합니다.');
+      if (nf) { nextId = nf.id; nextObj = JSON.parse(new TextDecoder().decode(await drive.get(nf.id))); }
     } catch (e) {
       if (!(e instanceof Offline)) throw e;
       offline = true;
     }
-    const pend = await idb.get('pending');
+    let pend = await idb.get('pending');
     if (offline) {                                       // only the encrypted copy kept on this phone can be opened
       if (!pend) throw new Offline('인터넷에 연결되어 있지 않고, 이 기기에 임시 보관된 기록도 없습니다. 연결 후 다시 여세요.');
       S.keyId = pend.keyId; S.key = await idb.get('key:' + S.keyId); S.version = pend.base;
       if (!S.key) throw new Offline('오프라인이라 열쇠를 확인할 수 없습니다.');
-    } else if (!keyFileObj) {                            // first use: create the key
+    } else if (!keyFileObj) {                            // first use: passphrase, then a recovery key, then the key file
       const pass = await askNewPassphrase();
+      const raw = rand(32), keyId = hex(rand(8)), rk = rand(32);
+      await showRecovery(rk, keyId);
       progress('열쇠를 만드는 중…', 50);
-      const { key, file } = await newKeyfile(pass);
-      const created = await drive.create(S.folderId, KEYNAME, new Blob([JSON.stringify(file, null, 1)]), 'application/json');
-      S.files.push(created);
-      S.key = key; S.keyId = file.key_id; await idb.put('key:' + S.keyId, key);
+      const file = await buildKeyfile(raw, keyId, pass, rk); rk.fill(0);
+      S.key = await importData(raw); raw.fill(0); S.keyId = keyId;
+      await putKeyfile(file);
+      await idb.put('key:' + keyId, S.key);
     } else {
-      S.keyId = keyFileObj.key_id;
+      S.kf = keyFileObj; S.keyId = keyFileObj.key_id;
       S.key = await idb.get('key:' + S.keyId);
-      if (!S.key) { S.key = await askPassphrase(keyFileObj); await idb.put('key:' + S.keyId, S.key); }
+      if (nextObj) {                                     // a key replacement was interrupted
+        S.altKey = await idb.get('key:' + nextObj.key_id);
+        if (!S.key || !S.altKey) throw new Error('열쇠 교체가 중간에 멈춘 상태입니다. 교체를 시작한 아이폰에서 앱을 다시 열면 자동으로 마무리됩니다. 그 아이폰이 없다면 노트북 복원 도구에 careplus-key.json과 careplus-key-next.json을 함께 쓰세요 (설치 안내 참고).');
+      } else if (!S.key) {                               // a device that has not opened the records before
+        const { raw, via } = await askSecret(keyFileObj, { title: '이 기기에서 기록 열기',
+          intro: '처음 쓰는 기기입니다. 암호화 암호를 한 번 입력하면, 이 기기는 열쇠를 꺼낼 수 없는 형태로 기억합니다.' });
+        try {
+          if (via === 'recovery') {
+            const pass = await askNewPassphrase('새 암호화 암호 정하기', '복구 키로 열었습니다. 잊은 암호 대신 쓸 <b>새 암호화 암호</b>를 정하세요. 옛 암호는 더 이상 쓸 수 없고, 복구 키는 그대로 쓸 수 있습니다.');
+            progress('새 암호를 저장하는 중…', 50);
+            await putKeyfile({ ...keyFileObj, ...(await passWrap(raw, pass)), rewrapped: new Date().toISOString() });
+          }
+          S.key = await importData(raw);
+        } finally { raw.fill(0); }
+        await idb.put('key:' + S.keyId, S.key);
+      }
     }
     if (!offline) {
       await acquireLock();
+      if (nextObj) { await finishRotation(nextObj, nextId, S.altKey, S.key, S.keyId); pend = await idb.get('pending'); }
       const m = S.dbId ? await drive.meta(S.dbId) : null;   // the other device may have saved while we waited
       if (m) S.version = m.version;
       S.files = await drive.list(S.folderId);
@@ -509,6 +757,6 @@ async function boot() {
     errorScreen(e.message || String(e));
   }
 }
-window.CP_SHELL_TEST = { S, idb, save, drive, L, beat };   // used by automated tests only
+window.CP_SHELL_TEST = { S, idb, save, drive, L, beat, parseRk, rkText, KEYOPS };   // used by automated tests only
 boot();
 }
